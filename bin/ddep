@@ -555,7 +555,7 @@ get_env_value() {
     # Print everything after the first "=" so values that themselves contain "="
     # (e.g. base64 padding in a password) are returned intact rather than
     # truncated at the first field.
-    awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print }'
+    awk -F= -v key="$1" '/=/ && $1 == key { sub(/^[^=]*=/, ""); print }'
 }
 
 # Best-effort: never fails, even if .env is missing or ENVIRONMENT_HOSTNAME_PRIMARY
@@ -618,9 +618,11 @@ get_mariadb_credentials() {
     # to this function so those secrets do not linger in a global afterwards.
     { set +x; } 2>/dev/null
 
-    # The line break ends a greeting of the remote shell that has none itself.
+    # A greeting of the remote shell comes before the marker and is dropped.
+    local marker="ddep-env-file"
     local env_content
-    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "echo; cat ${quoted_file_path}")
+    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "echo; echo ${marker}; cat ${quoted_file_path}")
+    env_content=${env_content#*$'\n'"${marker}"$'\n'}
 
     _mariadb_host=$(get_env_value "MARIADB_HOST" <<< "${env_content}")
     _mariadb_name=$(get_env_value "MARIADB_DBNAME" <<< "${env_content}")

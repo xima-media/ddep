@@ -154,6 +154,12 @@ setup() {
     [ -z "$output" ]
 }
 
+@test "get_env_value returns nothing for a key without a value" {
+    run bash -c 'source "$DDEP"; printf "MARIADB_PASSWORD\n" | get_env_value MARIADB_PASSWORD'
+    [ "$status" -eq 0 ]
+    [ "$output" = "" ]
+}
+
 @test "get_env_value keeps '=' inside the value" {
     run bash -c 'source "$DDEP"; printf "K=has=equals\n" | get_env_value K'
     [ "$status" -eq 0 ]
@@ -188,7 +194,7 @@ if [ "$SSH_FAIL" = "true" ]; then
 fi
 case "$2" in
     test\ -f*) exit 0 ;;
-    echo\;\ cat*) printf '\n%s' "$SSH_CAT_OUTPUT" ;;
+    echo\;\ echo\ *\;\ cat*) printf '\n%s\n%s' "$(set -- $2; echo "${3%;}")" "$SSH_CAT_OUTPUT" ;;
     cat*) printf '%s' "$SSH_CAT_OUTPUT" ;;
 esac
 STUB
@@ -683,12 +689,18 @@ _run_db_info() {
     [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
 }
 
+@test "db:info ignores a greeting that looks like a variable" {
+    SSH_GREETING=$'MARIADB_HOST=greeting\n' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+}
+
 @test "get_mariadb_credentials quotes the path for any POSIX shell" {
     local dir="${BATS_TEST_TMPDIR}/team's bücher/proj_staging"
     local stub="${BATS_TEST_TMPDIR}/bin"
     mkdir -p "$dir" "$stub"
     printf 'MARIADB_HOST=10.0.0.8\n' > "$dir/.app.env.provision"
-    printf '#!/bin/sh\nexec dash -c "$3"\n' > "$stub/ssh"
+    printf '#!/bin/sh\nexec %s -c "$3"\n' "$(command -v dash || command -v sh)" > "$stub/ssh"
     chmod +x "$stub/ssh"
     PATH="$stub:$PATH" LC_ALL=C ROOT="${dir%/*}" run bash -c '
         source "$DDEP"
