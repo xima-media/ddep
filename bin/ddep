@@ -631,6 +631,12 @@ get_mariadb_credentials() {
     local marker="ddep-env-file"
     local env_content
     env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "echo; echo ${marker}; cat ${quoted_file_path}")
+    # The substitution strips the line break after the marker of an empty file.
+    env_content+=$'\n'
+    if [[ "${env_content}" != *$'\n'"${marker}"$'\n'* ]]; then
+        echo "${COLOR_RED}Error: ${environment_file_path} could not be read${COLOR_RESET}" >&2
+        exit 1
+    fi
     env_content=${env_content#*$'\n'"${marker}"$'\n'}
 
     _mariadb_host=$(get_env_value "MARIADB_HOST" <<< "${env_content}")

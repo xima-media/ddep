@@ -322,6 +322,7 @@ for arg in "$@"; do
     [ "$arg" = "-n" ] && has_n=1
 done
 [ "$has_n" = "1" ] || dd bs=1024 count=1 of=/dev/null 2>/dev/null
+case "$*" in *"echo ddep-env-file;"*) printf '\nddep-env-file\n' ;; esac
 exit 0
 STUB
     chmod +x "$stub/ssh"
@@ -739,6 +740,13 @@ _run_db_info() {
     SSH_GREETING=$'MARIADB_HOST=greeting\n' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
     [ "$status" -eq 0 ]
     [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+}
+
+@test "db:info ignores the greeting when the credentials file is empty" {
+    SSH_GREETING=$'MARIADB_HOST=greeting\n' _run_db_info "" db:info dev feature_xyz
+    [ "$status" -ne 0 ]
+    [ "$output" = "" ]
+    [[ "$stderr" == *"feature_xyz': MARIADB_HOST MARIADB_DBNAME"* ]]
 }
 
 @test "get_mariadb_credentials quotes the path for any POSIX shell" {
