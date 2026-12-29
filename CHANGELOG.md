@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read `.app.env.provision` themselves. The output contains the password in
   plain text.
 
+### Fixed
+
+- Reading `.docker/hosts.yaml` without a local `yq` no longer starts a
+  container on a remote daemon when the selected docker context points to one.
+  It stops with an error instead.
+- Output of the remote shell at login no longer ends up in a dump or in the
+  credentials, and paths with quotes or special characters are safe in remote
+  commands.
+
 ## [2.0.0] - 2026-11-20
 
 Upgrading from 1.x:

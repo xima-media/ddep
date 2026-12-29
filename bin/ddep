@@ -378,6 +378,15 @@ run_yq() {
         return
     fi
 
+    # Clearing DOCKER_HOST leaves the selected docker context in effect, and that
+    # can be a remote daemon, too.
+    local daemon
+    daemon=$(DOCKER_HOST='' docker context inspect --format '{{.Endpoints.docker.Host}}') || daemon=""
+    if [[ "${daemon}" != unix://* && "${daemon}" != npipe://* ]]; then
+        echo "${COLOR_RED}Error: reading ${HOSTS_FILE} needs mikefarah/yq or a local docker daemon, but the docker context points to '${daemon}'. Install yq or select a local context.${COLOR_RESET}" >&2
+        return 1
+    fi
+
     DOCKER_HOST='' docker run --rm -i "${YQ_IMAGE}" eval -o=json -r "$1" - < "${HOSTS_FILE}"
 }
 
@@ -574,7 +583,7 @@ get_environment_hostname_primary() {
     # a real run: it ate over a megabyte of a 5MB stream before anything else
     # got to read it). The db:import/db:export callers also skip calling this
     # function at all now, for the same reason - see the call site.
-    value="$(ssh -n "${REMOTE_DOCKER_HOST}" "cat '${environment_file_path}' 2>/dev/null" 2>/dev/null | get_env_value "ENVIRONMENT_HOSTNAME_PRIMARY" || true)"
+    value="$(ssh -n "${REMOTE_DOCKER_HOST}" "cat $(quote_for_remote_shell "${environment_file_path}") 2>/dev/null" 2>/dev/null | get_env_value "ENVIRONMENT_HOSTNAME_PRIMARY" || true)"
     value="${value#\"}"
     value="${value%\"}"
     printf '%s' "${value}"
@@ -1246,7 +1255,7 @@ elif [ "${command}" = "ssh" ]; then
 
 elif [ "${command}" = "host" ]; then
     environment_path="${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}"
-    ssh -t "${REMOTE_DOCKER_HOST}" "cd '${environment_path}' && exec \"\$SHELL\" -l"
+    ssh -t "${REMOTE_DOCKER_HOST}" "cd $(quote_for_remote_shell "${environment_path}") && exec \"\$SHELL\" -l"
 
 elif [ "${command}" = "exec" ]; then
     if ! get_container_id container_id; then

@@ -241,6 +241,52 @@ STUB
     [[ "$output" == *"value=[dev.example.com]"* ]]
 }
 
+@test "get_environment_hostname_primary runs nothing that a path contains" {
+    local dir="${BATS_TEST_TMPDIR}/a';touch injected;'b/proj_staging"
+    local stub="${BATS_TEST_TMPDIR}/bin"
+    mkdir -p "$dir" "$stub"
+    printf 'ENVIRONMENT_HOSTNAME_PRIMARY="dev.example.com"\n' > "$dir/.env"
+    printf '#!/bin/sh\nexec sh -c "$3"\n' > "$stub/ssh"
+    chmod +x "$stub/ssh"
+    cd "$BATS_TEST_TMPDIR"
+    PATH="$stub:$PATH" ROOT="${dir%/*}" run bash -c '
+        source "$DDEP"
+        REMOTE_DOCKER_HOST=dummy; COMPOSE_PROJECTS_ROOT="$ROOT"; git_project_name=proj; target_env=staging
+        get_environment_hostname_primary
+    '
+    [ ! -e injected ]
+    [ "$output" = "dev.example.com" ]
+}
+
+# Runs run_yq without a usable local yq, with the docker context at $1.
+_run_yq_in_container() {
+    local stub="${BATS_TEST_TMPDIR}/bin"
+    mkdir -p "$stub"
+    printf '#!/bin/sh\necho "yq 3.4.3"\n' > "$stub/yq"
+    cat > "$stub/docker" <<'STUB'
+#!/bin/sh
+case "$1" in
+    context) echo "$CONTEXT_ENDPOINT" ;;
+    run) echo container-started ;;
+esac
+STUB
+    chmod +x "$stub/yq" "$stub/docker"
+    PATH="$stub:$PATH" CONTEXT_ENDPOINT="$1" run bash -c 'source "$DDEP"; HOSTS_FILE=/dev/null; run_yq .'
+}
+
+@test "run_yq starts its container on a local docker daemon" {
+    _run_yq_in_container unix:///var/run/docker.sock
+    [ "$status" -eq 0 ]
+    [ "$output" = "container-started" ]
+}
+
+@test "run_yq starts no container on a remote docker daemon" {
+    _run_yq_in_container ssh://deploy@example.com
+    [ "$status" -ne 0 ]
+    [[ "$output" != *"container-started"* ]]
+    [[ "$output" == *"yq"* ]]
+}
+
 @test "get_environment_hostname_primary is best-effort - an ssh failure yields empty, not a script abort" {
     local stub; stub="$(_stub_ssh)"
     PATH="$stub:$PATH" SSH_FAIL=true \
