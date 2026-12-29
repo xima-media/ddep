@@ -254,6 +254,7 @@ doesn't affect the other.
 | `db:export [host] [env]` | Export the remote database to stdout, gzip-compressed. Nothing is written unless the dump is complete and verified |
 | `db:pull [host] [env]` | Local-dev convenience wrapper: `db:export` into a local temp file, imported with `ddev import-db` into the ddev project in the current working directory once the export succeeded, then the application's `db.migration` via `ddev exec` (skip with `--no-migration`). Requires `ddev` on `PATH` |
 | `db:push [host] [env]` | Local-dev convenience wrapper, the reverse of `db:pull`: dumps the local ddev project's database (same `exclude_rows`/`exclude_tables` filtering as `db:export`) and pipes it into `db:import`. Requires `ddev` on `PATH` |
+| `db:info [host] [env]` | Print the remote database connection as JSON (`ssh_host`, `host`, `port`, `database`, `user`, `password`, `ssl`), e.g. for a database app connecting through an SSH tunnel. `host` is printed as set in `.app.env.provision`. Contains the password in plain text, see [Security](#security) |
 | `ssh [host] [env]` | Open an interactive shell inside the remote container |
 | `host [host] [env]` | Open an interactive shell on the remote docker host, in the environment's docker compose project directory (`<compose_projects_root>/<project>_<env>`) |
 | `exec <host> <env> <cmd>` | Execute a command inside the remote container - all three are required, and `cmd` should be quoted as one argument if it contains spaces |
@@ -383,6 +384,9 @@ ddep --no-migration db:pull dev feature_xyz
 # Push the local ddev project's database to the dev environment (requires ddev)
 ddep db:push dev feature_xyz
 
+# Print the dev database connection without the password
+ddep db:info dev feature_xyz | jq 'del(.password)'
+
 # Inspect the fully resolved configuration (no git repo, host or env needed)
 ddep config
 ddep config | jq '.settings.symfony.rsync'
@@ -420,6 +424,8 @@ Weigh this before rolling it out:
   environment variable, never as an argument. Both reading that file and using the
   password are excluded from `--debug` tracing, so neither the password nor the
   file's other secrets are echoed.
+- **`db:info` prints the database password to stdout on purpose.** Don't run it
+  in CI, where its output ends up in the job log.
 
 ## Continuous integration
 

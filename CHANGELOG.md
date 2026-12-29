@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `db:info [host] [env]` prints the remote database connection as JSON
+  (`ssh_host`, `host`, `port`, `database`, `user`, `password`, `ssl`), so other
+  tools, e.g. a database app connecting through an SSH tunnel, don't have to
+  read `.app.env.provision` themselves. The output contains the password in
+  plain text.
+
 ## [2.0.0] - 2026-11-20
 
 Upgrading from 1.x:

@@ -96,6 +96,9 @@ YQ_IMAGE="mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43
 #                             (same db.exclude_rows/db.exclude_tables filtering
 #                             as db:export) and pipes it into db:import against
 #                             the remote. Requires ddev on PATH.
+#   db:info [host] [env]     Print the remote database connection as JSON, including
+#                             the password in plain text, e.g. for a database app
+#                             connecting through an SSH tunnel
 #   ssh [host] [env]         Open an interactive shell inside the remote container
 #   host [host] [env]        Open an interactive shell on the remote docker host, in
 #                             the environment's docker compose project directory
@@ -196,6 +199,8 @@ Commands:
   db:pull [host] [env]     db:export piped into `ddev import-db`, then migrate
                             locally via `ddev exec` (requires ddev)
   db:push [host] [env]     Local ddev database dump piped into db:import (requires ddev)
+  db:info [host] [env]     Print the remote database connection as JSON, including
+                            the password in plain text
   ssh [host] [env]         Open an interactive shell in the remote container
   host [host] [env]        Open an interactive shell on the remote docker host,
                             in the environment's compose project directory
@@ -1055,7 +1060,7 @@ while [[ $# -gt 0 && -z "${command}" ]]; do
             NO_MIGRATION=true
             shift
             ;;
-        media:push|media:pull|db:import|db:export|db:push|db:pull|logs|config|info|ssh|host|exec)
+        media:push|media:pull|db:import|db:export|db:push|db:pull|db:info|logs|config|info|ssh|host|exec)
             command="$1"
             shift
             ;;
@@ -1255,6 +1260,27 @@ elif [ "${command}" = "info" ]; then
     info_hostname_primary="$(get_environment_hostname_primary)"
     jq -n --arg container_id "${container_id}" --arg hostname_primary "${info_hostname_primary}" \
         '{container_id: $container_id} + (if $hostname_primary != "" then {ENVIRONMENT_HOSTNAME_PRIMARY: $hostname_primary} else {} end)'
+
+elif [ "${command}" = "db:info" ]; then
+    get_mariadb_credentials db_host db_name db_user db_password db_port db_ssl
+    # Same MYSQL_PWD handling as db:export: neither traced nor in argv.
+    (
+        { set +x; } 2>/dev/null
+        missing=()
+        [[ -n "${db_host}" ]] || missing+=("MARIADB_HOST")
+        [[ -n "${db_name}" ]] || missing+=("MARIADB_DBNAME")
+        [[ -n "${db_user}" ]] || missing+=("MARIADB_USER")
+        [[ -n "${db_password}" ]] || missing+=("MARIADB_PASSWORD")
+        if [[ "${#missing[@]}" -gt 0 ]]; then
+            echo "${COLOR_RED}Error: missing or empty in the .app.env.provision of environment '${target_env}': ${missing[*]}${COLOR_RESET}" >&2
+            exit 1
+        fi
+
+        export MYSQL_PWD="${db_password}"
+        jq -n --arg ssh_host "${REMOTE_DOCKER_HOST}" --arg host "${db_host}" --arg port "${db_port}" \
+            --arg database "${db_name}" --arg user "${db_user}" --arg ssl "${db_ssl}" \
+            '{ssh_host: $ssh_host, host: $host, port: ($port | tonumber), database: $database, user: $user, password: env.MYSQL_PWD, ssl: ($ssl == "true")}'
+    )
 
 elif [ "${command}" = "db:import" ]; then
     if [ -t 0 ]; then

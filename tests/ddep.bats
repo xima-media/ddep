@@ -631,3 +631,62 @@ SQL
     run bash -c 'source "$DDEP"; refuse_legacy_dump "$1"' _ "$BATS_TEST_TMPDIR/current.gz"
     [ "$status" -eq 0 ]
 }
+
+# --- db:info (whole CLI against stubbed ssh/docker)
+
+DB_INFO_PASSWORD='s3cr3t "q" \n\ =x ü'
+DB_INFO_ENV=$'MARIADB_HOST=10.0.0.8\nMARIADB_DBNAME=mydb\nMARIADB_USER=myuser\nMARIADB_PASSWORD='"${DB_INFO_PASSWORD}"$'\n'
+
+# $1 = content of .app.env.provision, the rest = ddep arguments. The jq wrapper
+# logs its arguments to $JQ_LOG.
+_run_db_info() {
+    local env_content="$1"; shift
+    local project="${BATS_TEST_TMPDIR}/project"
+    local stub; stub="$(_stub_ssh)"
+    _stub_docker >/dev/null
+    export JQ_LOG="${BATS_TEST_TMPDIR}/jq.log"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$JQ_LOG"\nexec "%s" "$@"\n' "$(command -v jq)" > "$stub/jq"
+    chmod +x "$stub/jq"
+    mkdir -p "$project/.docker"
+    cp "$FIXTURES/hosts.yaml" "$project/.docker/hosts.yaml"
+    git init -q "$project"
+    git -C "$project" config remote.origin.url git@example.com:group/proj.git
+    cd "$project"
+    PATH="$stub:$PATH" SSH_CAT_OUTPUT="$env_content" DOCKER_PS_OUTPUT=/opt/docker/compose/proj_feature_xyz \
+        run --separate-stderr "$DDEP" "$@" < /dev/null
+}
+
+@test "db:info prints the connection as a single JSON object" {
+    _run_db_info "${DB_INFO_ENV}"$'MARIADB_PORT=3307\nMARIADB_SSL=true\n' db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -s length <<< "$output")" -eq 1 ]
+    [ "$(jq -c 'del(.password)' <<< "$output")" = '{"ssh_host":"dev-user@dev-host","host":"10.0.0.8","port":3307,"database":"mydb","user":"myuser","ssl":true}' ]
+    [ "$(jq -r .password <<< "$output")" = "$DB_INFO_PASSWORD" ]
+}
+
+@test "db:info defaults the port to 3306 and ssl to false" {
+    _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.port, .ssl]' <<< "$output")" = '[3306,false]' ]
+}
+
+@test "db:info keeps the password out of the --debug trace and jq's arguments" {
+    _run_db_info "$DB_INFO_ENV" --debug db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .password <<< "$output")" = "$DB_INFO_PASSWORD" ]
+    [[ "$stderr" == *"+ get_mariadb_credentials"* ]]
+    [[ "$stderr" != *"s3cr3t"* ]]
+    grep -qx myuser "$JQ_LOG"
+    run ! grep -q s3cr3t "$JQ_LOG"
+}
+
+@test "db:info names every missing variable, prints no value and exits non-zero" {
+    local name
+    for name in MARIADB_HOST MARIADB_DBNAME MARIADB_USER MARIADB_PASSWORD; do
+        _run_db_info "$(grep -v "^${name}=" <<< "$DB_INFO_ENV")" db:info dev feature_xyz
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+        [[ "$stderr" == *"feature_xyz': ${name}"* ]]
+        [[ "$stderr" != *"s3cr3t"* && "$stderr" != *"10.0.0.8"* && "$stderr" != *"myuser"* && "$stderr" != *"mydb"* ]]
+    done
+}
