@@ -182,6 +182,7 @@ _stub_ssh() {
 # in when the stub is written (the heredoc above is quoted for exactly this
 # reason).
 [ "$1" = "-n" ] && shift
+printf '%s' "$SSH_GREETING"
 if [ "$SSH_FAIL" = "true" ]; then
     exit 1
 fi
@@ -648,7 +649,11 @@ _run_db_info() {
     printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$JQ_LOG"\nexec "%s" "$@"\n' "$(command -v jq)" > "$stub/jq"
     chmod +x "$stub/jq"
     mkdir -p "$project/.docker"
-    cp "$FIXTURES/hosts.yaml" "$project/.docker/hosts.yaml"
+    # The docker stub cannot run the yq image, and JSON is YAML already.
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo mikefarah || cat\n' > "$stub/yq"
+    chmod +x "$stub/yq"
+    jq -n '{all: {vars: {app_name: "symfony", compose_projects_root: "/opt/docker/compose"},
+        children: {dev: {hosts: {dev: {ansible_host: "dev-host", ansible_user: "dev-user"}}}}}}' > "$project/.docker/hosts.yaml"
     git init -q "$project"
     git -C "$project" config remote.origin.url git@example.com:group/proj.git
     cd "$project"
@@ -662,6 +667,30 @@ _run_db_info() {
     [ "$(jq -s length <<< "$output")" -eq 1 ]
     [ "$(jq -c 'del(.password)' <<< "$output")" = '{"ssh_host":"dev-user@dev-host","host":"10.0.0.8","port":3307,"database":"mydb","user":"myuser","ssl":true}' ]
     [ "$(jq -r .password <<< "$output")" = "$DB_INFO_PASSWORD" ]
+}
+
+@test "db:info prints only JSON although the remote shell greets every login" {
+    SSH_GREETING=$'Welcome\n' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+    [[ "$stderr" == *"Welcome"* ]]
+}
+
+@test "get_mariadb_credentials quotes the path for the remote shell" {
+    local dir="${BATS_TEST_TMPDIR}/team's apps/proj_staging"
+    local stub="${BATS_TEST_TMPDIR}/bin"
+    mkdir -p "$dir" "$stub"
+    printf 'MARIADB_HOST=10.0.0.8\n' > "$dir/.app.env.provision"
+    printf '#!/bin/sh\nexec sh -c "$3"\n' > "$stub/ssh"
+    chmod +x "$stub/ssh"
+    PATH="$stub:$PATH" ROOT="${dir%/*}" run bash -c '
+        source "$DDEP"
+        REMOTE_DOCKER_HOST=dummy; COMPOSE_PROJECTS_ROOT="$ROOT"; git_project_name=proj; target_env=staging
+        get_mariadb_credentials h n u p port ssl
+        echo "HOST=$h"
+    '
+    [ "$status" -eq 0 ]
+    [ "$output" = "HOST=10.0.0.8" ]
 }
 
 @test "db:info defaults the port to 3306 and ssl to false" {

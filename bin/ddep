@@ -589,6 +589,8 @@ get_mariadb_credentials() {
     local -n _mariadb_ssl=$6
 
     local environment_file_path="${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision"
+    local quoted_file_path
+    quoted_file_path=$(printf '%q' "${environment_file_path}")
 
     # -n on both ssh calls below: neither needs input, but without it they'd
     # inherit and read from this process's own stdin - harmless normally, but
@@ -597,7 +599,8 @@ get_mariadb_credentials() {
     # elsewhere in this script (see get_environment_hostname_primary) that an
     # unguarded ssh call silently eats megabytes of a piped stream before
     # anything else gets to read it.
-    if ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f '${environment_file_path}'"; then
+    # stdout carries data (dump, JSON); a chatty remote shell must not add to it.
+    if ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f ${quoted_file_path}" >&2; then
         echo "${COLOR_RED}Error: ${environment_file_path} missing${COLOR_RESET}" >&2
         exit 1
     fi
@@ -609,7 +612,7 @@ get_mariadb_credentials() {
     { set +x; } 2>/dev/null
 
     local env_content
-    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "cat '${environment_file_path}'")
+    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "cat ${quoted_file_path}")
 
     _mariadb_host=$(get_env_value "MARIADB_HOST" <<< "${env_content}")
     _mariadb_name=$(get_env_value "MARIADB_DBNAME" <<< "${env_content}")
@@ -667,7 +670,7 @@ mariadb_ssl_args() {
 # since none of those ever touched the real problem: data already missing
 # before db:import's own stdin read even began.
 ensure_ssh_host_trusted() {
-    if ! ssh -n -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no "${REMOTE_DOCKER_HOST}" true; then
+    if ! ssh -n -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no "${REMOTE_DOCKER_HOST}" true >&2; then
         echo "${COLOR_RED}Error: could not establish an SSH connection to '${REMOTE_DOCKER_HOST}' (host '${host}') - see ssh's own error above. A host key verification failure specifically (not a connection/auth failure) means the key on record for this host has changed - confirm with whoever manages it before proceeding, rather than removing the stale known_hosts entry yourself.${COLOR_RESET}" >&2
         exit 1
     fi
@@ -1169,7 +1172,7 @@ export DOCKER_HOST="ssh://${REMOTE_DOCKER_HOST}"
 if [[ -z "${target_env:-}" ]]; then
     target_env="$(select_env)"
 elif ! get_available_remote_envs | grep -qxF "${target_env}" \
-    && ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f $(printf '%q' "${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision")"; then
+    && ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f $(printf '%q' "${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision")" >&2; then
     target_env="$(select_env "${target_env}")"
 fi
 
