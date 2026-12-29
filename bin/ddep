@@ -382,7 +382,7 @@ run_yq() {
     # can be a remote daemon, too.
     local daemon
     daemon=$(DOCKER_HOST='' docker context inspect --format '{{.Endpoints.docker.Host}}') || daemon=""
-    if [[ "${daemon}" != unix://* && "${daemon}" != npipe://* ]]; then
+    if [[ "${daemon}" != unix://* && "${daemon}" != npipe:////./pipe/* ]]; then
         echo "${COLOR_RED}Error: reading ${HOSTS_FILE} needs mikefarah/yq or a local docker daemon, but the docker context points to '${daemon}'. Install yq or select a local context.${COLOR_RESET}" >&2
         return 1
     fi

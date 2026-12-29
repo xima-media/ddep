@@ -278,13 +278,18 @@ STUB
     _run_yq_in_container unix:///var/run/docker.sock
     [ "$status" -eq 0 ]
     [ "$output" = "container-started on unix:///var/run/docker.sock" ]
+    _run_yq_in_container npipe:////./pipe/docker_engine
+    [ "$output" = "container-started on npipe:////./pipe/docker_engine" ]
 }
 
 @test "run_yq starts no container on a remote docker daemon" {
-    _run_yq_in_container ssh://deploy@example.com
-    [ "$status" -ne 0 ]
-    [[ "$output" != *"container-started"* ]]
-    [[ "$output" == *"yq"* ]]
+    local endpoint
+    for endpoint in ssh://deploy@example.com tcp://example.com:2376 npipe:////build-server/pipe/docker_engine ""; do
+        _run_yq_in_container "$endpoint"
+        [ "$status" -ne 0 ]
+        [[ "$output" != *"container-started"* ]]
+        [[ "$output" == *"yq"* ]]
+    done
 }
 
 @test "get_environment_hostname_primary is best-effort - an ssh failure yields empty, not a script abort" {
