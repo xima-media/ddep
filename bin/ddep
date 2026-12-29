@@ -368,7 +368,7 @@ JSON
 # YAML syntax, "-r" alone still emits YAML for a map result; combined, they
 # give plain JSON for maps and an unquoted raw string for scalars.
 #
-# DOCKER_HOST='' overrides whatever the caller's environment has it set to -
+# DOCKER_HOST is set to the local daemon whatever the caller's environment says -
 # ci/reset.yml exports DOCKER_HOST="ssh://<remote deploy host>" before most
 # ddep invocations, which would otherwise make an unprefixed `docker run`
 # here try to run on the remote host instead of locally.
@@ -387,7 +387,7 @@ run_yq() {
         return 1
     fi
 
-    DOCKER_HOST='' docker run --rm -i "${YQ_IMAGE}" eval -o=json -r "$1" - < "${HOSTS_FILE}"
+    DOCKER_HOST="${daemon}" docker run --rm -i "${YQ_IMAGE}" eval -o=json -r "$1" - < "${HOSTS_FILE}"
 }
 
 # Derives {"app": ..., "hosts": {...}, "compose_projects_root": ...} from

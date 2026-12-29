@@ -267,7 +267,7 @@ _run_yq_in_container() {
 #!/bin/sh
 case "$1" in
     context) echo "$CONTEXT_ENDPOINT" ;;
-    run) echo container-started ;;
+    run) echo "container-started on $DOCKER_HOST" ;;
 esac
 STUB
     chmod +x "$stub/yq" "$stub/docker"
@@ -277,7 +277,7 @@ STUB
 @test "run_yq starts its container on a local docker daemon" {
     _run_yq_in_container unix:///var/run/docker.sock
     [ "$status" -eq 0 ]
-    [ "$output" = "container-started" ]
+    [ "$output" = "container-started on unix:///var/run/docker.sock" ]
 }
 
 @test "run_yq starts no container on a remote docker daemon" {

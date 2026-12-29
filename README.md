@@ -385,7 +385,7 @@ ddep --no-migration db:pull dev feature_xyz
 ddep db:push dev feature_xyz
 
 # Print the dev database connection without the password
-ddep db:info dev feature_xyz | jq 'del(.password)'
+ddep db:info dev feature_xyz | jq -e 'del(.password)'
 
 # Inspect the fully resolved configuration (no git repo, host or env needed)
 ddep config
