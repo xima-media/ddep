@@ -154,6 +154,12 @@ setup() {
     [ -z "$output" ]
 }
 
+@test "get_env_value returns nothing for a key without a value" {
+    run bash -c 'source "$DDEP"; printf "MARIADB_PASSWORD\n" | get_env_value MARIADB_PASSWORD'
+    [ "$status" -eq 0 ]
+    [ "$output" = "" ]
+}
+
 @test "get_env_value keeps '=' inside the value" {
     run bash -c 'source "$DDEP"; printf "K=has=equals\n" | get_env_value K'
     [ "$status" -eq 0 ]
@@ -182,11 +188,13 @@ _stub_ssh() {
 # in when the stub is written (the heredoc above is quoted for exactly this
 # reason).
 [ "$1" = "-n" ] && shift
+printf '%s' "$SSH_GREETING"
 if [ "$SSH_FAIL" = "true" ]; then
     exit 1
 fi
 case "$2" in
     test\ -f*) exit 0 ;;
+    echo\;\ echo\ *\;\ cat*) printf '\n%s\n%s' "$(set -- $2; echo "${3%;}")" "$SSH_CAT_OUTPUT" ;;
     cat*) printf '%s' "$SSH_CAT_OUTPUT" ;;
 esac
 STUB
@@ -233,6 +241,57 @@ STUB
     [[ "$output" == *"value=[dev.example.com]"* ]]
 }
 
+@test "get_environment_hostname_primary runs nothing that a path contains" {
+    local dir="${BATS_TEST_TMPDIR}/a';touch injected;'b/proj_staging"
+    local stub="${BATS_TEST_TMPDIR}/bin"
+    mkdir -p "$dir" "$stub"
+    printf 'ENVIRONMENT_HOSTNAME_PRIMARY="dev.example.com"\n' > "$dir/.env"
+    printf '#!/bin/sh\nexec sh -c "$3"\n' > "$stub/ssh"
+    chmod +x "$stub/ssh"
+    cd "$BATS_TEST_TMPDIR"
+    PATH="$stub:$PATH" ROOT="${dir%/*}" run bash -c '
+        source "$DDEP"
+        REMOTE_DOCKER_HOST=dummy; COMPOSE_PROJECTS_ROOT="$ROOT"; git_project_name=proj; target_env=staging
+        get_environment_hostname_primary
+    '
+    [ ! -e injected ]
+    [ "$output" = "dev.example.com" ]
+}
+
+# Runs run_yq without a usable local yq, with the docker context at $1.
+_run_yq_in_container() {
+    local stub="${BATS_TEST_TMPDIR}/bin"
+    mkdir -p "$stub"
+    printf '#!/bin/sh\necho "yq 3.4.3"\n' > "$stub/yq"
+    cat > "$stub/docker" <<'STUB'
+#!/bin/sh
+case "$1" in
+    context) echo "$CONTEXT_ENDPOINT" ;;
+    run) echo "container-started on $DOCKER_HOST" ;;
+esac
+STUB
+    chmod +x "$stub/yq" "$stub/docker"
+    PATH="$stub:$PATH" CONTEXT_ENDPOINT="$1" run bash -c 'source "$DDEP"; HOSTS_FILE=/dev/null; run_yq .'
+}
+
+@test "run_yq starts its container on a local docker daemon" {
+    _run_yq_in_container unix:///var/run/docker.sock
+    [ "$status" -eq 0 ]
+    [ "$output" = "container-started on unix:///var/run/docker.sock" ]
+    _run_yq_in_container npipe:////./pipe/docker_engine
+    [ "$output" = "container-started on npipe:////./pipe/docker_engine" ]
+}
+
+@test "run_yq starts no container on a remote docker daemon" {
+    local endpoint
+    for endpoint in ssh://deploy@example.com tcp://example.com:2376 npipe:////build-server/pipe/docker_engine ""; do
+        _run_yq_in_container "$endpoint"
+        [ "$status" -ne 0 ]
+        [[ "$output" != *"container-started"* ]]
+        [[ "$output" == *"yq"* ]]
+    done
+}
+
 @test "get_environment_hostname_primary is best-effort - an ssh failure yields empty, not a script abort" {
     local stub; stub="$(_stub_ssh)"
     PATH="$stub:$PATH" SSH_FAIL=true \
@@ -268,6 +327,7 @@ for arg in "$@"; do
     [ "$arg" = "-n" ] && has_n=1
 done
 [ "$has_n" = "1" ] || dd bs=1024 count=1 of=/dev/null 2>/dev/null
+case "$*" in *"echo ddep-env-file;"*) printf '\nddep-env-file\n' ;; esac
 exit 0
 STUB
     chmod +x "$stub/ssh"
@@ -630,4 +690,110 @@ SQL
     [ "$status" -ne 0 ]
     run bash -c 'source "$DDEP"; refuse_legacy_dump "$1"' _ "$BATS_TEST_TMPDIR/current.gz"
     [ "$status" -eq 0 ]
+}
+
+# --- db:info (whole CLI against stubbed ssh/docker)
+
+DB_INFO_PASSWORD='s3cr3t "q" \n\ =x ü'
+DB_INFO_ENV=$'MARIADB_HOST=10.0.0.8\nMARIADB_DBNAME=mydb\nMARIADB_USER=myuser\nMARIADB_PASSWORD='"${DB_INFO_PASSWORD}"$'\n'
+
+# $1 = content of .app.env.provision, the rest = ddep arguments. The jq wrapper
+# logs its arguments to $JQ_LOG.
+_run_db_info() {
+    local env_content="$1"; shift
+    local project="${BATS_TEST_TMPDIR}/project"
+    local stub; stub="$(_stub_ssh)"
+    _stub_docker >/dev/null
+    export JQ_LOG="${BATS_TEST_TMPDIR}/jq.log"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$@" >> "$JQ_LOG"\nexec "%s" "$@"\n' "$(command -v jq)" > "$stub/jq"
+    chmod +x "$stub/jq"
+    mkdir -p "$project/.docker"
+    # The docker stub cannot run the yq image, and JSON is YAML already.
+    printf '#!/bin/sh\n[ "$1" = --version ] && echo mikefarah || cat\n' > "$stub/yq"
+    chmod +x "$stub/yq"
+    jq -n '{all: {vars: {app_name: "symfony", compose_projects_root: "/opt/docker/compose"},
+        children: {dev: {hosts: {dev: {ansible_host: "dev-host", ansible_user: "dev-user"}}}}}}' > "$project/.docker/hosts.yaml"
+    git init -q "$project"
+    git -C "$project" config remote.origin.url git@example.com:group/proj.git
+    cd "$project"
+    PATH="$stub:$PATH" SSH_CAT_OUTPUT="$env_content" DOCKER_PS_OUTPUT=/opt/docker/compose/proj_feature_xyz \
+        run --separate-stderr "$DDEP" "$@" < /dev/null
+}
+
+@test "db:info prints the connection as a single JSON object" {
+    _run_db_info "${DB_INFO_ENV}"$'MARIADB_PORT=3307\nMARIADB_SSL=true\n' db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -s length <<< "$output")" -eq 1 ]
+    [ "$(jq -c 'del(.password)' <<< "$output")" = '{"ssh_host":"dev-user@dev-host","host":"10.0.0.8","port":3307,"database":"mydb","user":"myuser","ssl":true}' ]
+    [ "$(jq -r .password <<< "$output")" = "$DB_INFO_PASSWORD" ]
+}
+
+@test "db:info prints only JSON although the remote shell greets every login" {
+    SSH_GREETING=$'Welcome\n' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+    [[ "$stderr" == *"Welcome"* ]]
+}
+
+@test "db:info finds every value although the greeting has no line break" {
+    SSH_GREETING='Welcome ' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+}
+
+@test "db:info ignores a greeting that looks like a variable" {
+    SSH_GREETING=$'MARIADB_HOST=greeting\n' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+}
+
+@test "db:info ignores the greeting when the credentials file is empty" {
+    SSH_GREETING=$'MARIADB_HOST=greeting\n' _run_db_info "" db:info dev feature_xyz
+    [ "$status" -ne 0 ]
+    [ "$output" = "" ]
+    [[ "$stderr" == *"feature_xyz': MARIADB_HOST MARIADB_DBNAME"* ]]
+}
+
+@test "get_mariadb_credentials quotes the path for any POSIX shell" {
+    local dir="${BATS_TEST_TMPDIR}/team's bücher/proj_staging"
+    local stub="${BATS_TEST_TMPDIR}/bin"
+    mkdir -p "$dir" "$stub"
+    printf 'MARIADB_HOST=10.0.0.8\n' > "$dir/.app.env.provision"
+    printf '#!/bin/sh\nexec %s -c "$3"\n' "$(command -v dash || command -v sh)" > "$stub/ssh"
+    chmod +x "$stub/ssh"
+    PATH="$stub:$PATH" LC_ALL=C ROOT="${dir%/*}" run bash -c '
+        source "$DDEP"
+        REMOTE_DOCKER_HOST=dummy; COMPOSE_PROJECTS_ROOT="$ROOT"; git_project_name=proj; target_env=staging
+        get_mariadb_credentials h n u p port ssl
+        echo "HOST=$h"
+    '
+    [ "$status" -eq 0 ]
+    [ "$output" = "HOST=10.0.0.8" ]
+}
+
+@test "db:info defaults the port to 3306 and ssl to false" {
+    _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -c '[.port, .ssl]' <<< "$output")" = '[3306,false]' ]
+}
+
+@test "db:info keeps the password out of the --debug trace and jq's arguments" {
+    _run_db_info "$DB_INFO_ENV" --debug db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .password <<< "$output")" = "$DB_INFO_PASSWORD" ]
+    [[ "$stderr" == *"+ get_mariadb_credentials"* ]]
+    [[ "$stderr" != *"s3cr3t"* ]]
+    grep -qx myuser "$JQ_LOG"
+    run ! grep -q s3cr3t "$JQ_LOG"
+}
+
+@test "db:info names every missing variable, prints no value and exits non-zero" {
+    local name
+    for name in MARIADB_HOST MARIADB_DBNAME MARIADB_USER MARIADB_PASSWORD; do
+        _run_db_info "$(grep -v "^${name}=" <<< "$DB_INFO_ENV")" db:info dev feature_xyz
+        [ "$status" -eq 1 ]
+        [ -z "$output" ]
+        [[ "$stderr" == *"feature_xyz': ${name}"* ]]
+        [[ "$stderr" != *"s3cr3t"* && "$stderr" != *"10.0.0.8"* && "$stderr" != *"myuser"* && "$stderr" != *"mydb"* ]]
+    done
 }

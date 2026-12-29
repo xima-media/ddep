@@ -6,7 +6,7 @@
 set -euo pipefail
 DEBUG=false
 # Bumped on release; keep in sync with the git tag used for composer.
-DDEP_VERSION="2.0.0"
+DDEP_VERSION="2.1.0"
 
 # Same codes as docker-compose-deploy's own deploy.sh. Only when stderr is a
 # terminal - never for output piped/redirected elsewhere (e.g. a CI log file).
@@ -96,6 +96,9 @@ YQ_IMAGE="mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43
 #                             (same db.exclude_rows/db.exclude_tables filtering
 #                             as db:export) and pipes it into db:import against
 #                             the remote. Requires ddev on PATH.
+#   db:info [host] [env]     Print the remote database connection as JSON, including
+#                             the password in plain text, e.g. for a database app
+#                             connecting through an SSH tunnel
 #   ssh [host] [env]         Open an interactive shell inside the remote container
 #   host [host] [env]        Open an interactive shell on the remote docker host, in
 #                             the environment's docker compose project directory
@@ -196,6 +199,8 @@ Commands:
   db:pull [host] [env]     db:export piped into `ddev import-db`, then migrate
                             locally via `ddev exec` (requires ddev)
   db:push [host] [env]     Local ddev database dump piped into db:import (requires ddev)
+  db:info [host] [env]     Print the remote database connection as JSON, including
+                            the password in plain text
   ssh [host] [env]         Open an interactive shell in the remote container
   host [host] [env]        Open an interactive shell on the remote docker host,
                             in the environment's compose project directory
@@ -363,7 +368,7 @@ JSON
 # YAML syntax, "-r" alone still emits YAML for a map result; combined, they
 # give plain JSON for maps and an unquoted raw string for scalars.
 #
-# DOCKER_HOST='' overrides whatever the caller's environment has it set to -
+# DOCKER_HOST is set to the local daemon whatever the caller's environment says -
 # ci/reset.yml exports DOCKER_HOST="ssh://<remote deploy host>" before most
 # ddep invocations, which would otherwise make an unprefixed `docker run`
 # here try to run on the remote host instead of locally.
@@ -373,7 +378,16 @@ run_yq() {
         return
     fi
 
-    DOCKER_HOST='' docker run --rm -i "${YQ_IMAGE}" eval -o=json -r "$1" - < "${HOSTS_FILE}"
+    # Clearing DOCKER_HOST leaves the selected docker context in effect, and that
+    # can be a remote daemon, too.
+    local daemon
+    daemon=$(DOCKER_HOST='' docker context inspect --format '{{.Endpoints.docker.Host}}') || daemon=""
+    if [[ "${daemon}" != unix://* && "${daemon}" != npipe:////./pipe/* ]]; then
+        echo "${COLOR_RED}Error: reading ${HOSTS_FILE} needs mikefarah/yq or a local docker daemon, but the docker context points to '${daemon}'. Install yq or select a local context.${COLOR_RESET}" >&2
+        return 1
+    fi
+
+    DOCKER_HOST="${daemon}" docker run --rm -i "${YQ_IMAGE}" eval -o=json -r "$1" - < "${HOSTS_FILE}"
 }
 
 # Derives {"app": ..., "hosts": {...}, "compose_projects_root": ...} from
@@ -550,7 +564,7 @@ get_env_value() {
     # Print everything after the first "=" so values that themselves contain "="
     # (e.g. base64 padding in a password) are returned intact rather than
     # truncated at the first field.
-    awk -F= -v key="$1" '$1 == key { sub(/^[^=]*=/, ""); print }'
+    awk -F= -v key="$1" '/=/ && $1 == key { sub(/^[^=]*=/, ""); print }'
 }
 
 # Best-effort: never fails, even if .env is missing or ENVIRONMENT_HOSTNAME_PRIMARY
@@ -569,10 +583,17 @@ get_environment_hostname_primary() {
     # a real run: it ate over a megabyte of a 5MB stream before anything else
     # got to read it). The db:import/db:export callers also skip calling this
     # function at all now, for the same reason - see the call site.
-    value="$(ssh -n "${REMOTE_DOCKER_HOST}" "cat '${environment_file_path}' 2>/dev/null" 2>/dev/null | get_env_value "ENVIRONMENT_HOSTNAME_PRIMARY" || true)"
+    value="$(ssh -n "${REMOTE_DOCKER_HOST}" "cat $(quote_for_remote_shell "${environment_file_path}") 2>/dev/null" 2>/dev/null | get_env_value "ENVIRONMENT_HOSTNAME_PRIMARY" || true)"
     value="${value#\"}"
     value="${value%\"}"
     printf '%s' "${value}"
+}
+
+# Single quotes for a path in a remote command. printf %q would write $'...' for
+# some characters, which only bash and a few other shells understand.
+quote_for_remote_shell() {
+    local escaped_quote="'\\''"
+    printf '%s' "'${1//\'/"${escaped_quote}"}'"
 }
 
 get_mariadb_credentials() {
@@ -584,6 +605,8 @@ get_mariadb_credentials() {
     local -n _mariadb_ssl=$6
 
     local environment_file_path="${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision"
+    local quoted_file_path
+    quoted_file_path=$(quote_for_remote_shell "${environment_file_path}")
 
     # -n on both ssh calls below: neither needs input, but without it they'd
     # inherit and read from this process's own stdin - harmless normally, but
@@ -592,7 +615,8 @@ get_mariadb_credentials() {
     # elsewhere in this script (see get_environment_hostname_primary) that an
     # unguarded ssh call silently eats megabytes of a piped stream before
     # anything else gets to read it.
-    if ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f '${environment_file_path}'"; then
+    # stdout carries data (dump, JSON); a chatty remote shell must not add to it.
+    if ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f ${quoted_file_path}" >&2; then
         echo "${COLOR_RED}Error: ${environment_file_path} missing${COLOR_RESET}" >&2
         exit 1
     fi
@@ -603,8 +627,17 @@ get_mariadb_credentials() {
     # to this function so those secrets do not linger in a global afterwards.
     { set +x; } 2>/dev/null
 
+    # A greeting of the remote shell comes before the marker and is dropped.
+    local marker="ddep-env-file"
     local env_content
-    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "cat '${environment_file_path}'")
+    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "echo; echo ${marker}; cat ${quoted_file_path}")
+    # The substitution strips the line break after the marker of an empty file.
+    env_content+=$'\n'
+    if [[ "${env_content}" != *$'\n'"${marker}"$'\n'* ]]; then
+        echo "${COLOR_RED}Error: ${environment_file_path} could not be read${COLOR_RESET}" >&2
+        exit 1
+    fi
+    env_content=${env_content#*$'\n'"${marker}"$'\n'}
 
     _mariadb_host=$(get_env_value "MARIADB_HOST" <<< "${env_content}")
     _mariadb_name=$(get_env_value "MARIADB_DBNAME" <<< "${env_content}")
@@ -662,7 +695,7 @@ mariadb_ssl_args() {
 # since none of those ever touched the real problem: data already missing
 # before db:import's own stdin read even began.
 ensure_ssh_host_trusted() {
-    if ! ssh -n -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no "${REMOTE_DOCKER_HOST}" true; then
+    if ! ssh -n -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no "${REMOTE_DOCKER_HOST}" true >&2; then
         echo "${COLOR_RED}Error: could not establish an SSH connection to '${REMOTE_DOCKER_HOST}' (host '${host}') - see ssh's own error above. A host key verification failure specifically (not a connection/auth failure) means the key on record for this host has changed - confirm with whoever manages it before proceeding, rather than removing the stale known_hosts entry yourself.${COLOR_RESET}" >&2
         exit 1
     fi
@@ -1055,7 +1088,7 @@ while [[ $# -gt 0 && -z "${command}" ]]; do
             NO_MIGRATION=true
             shift
             ;;
-        media:push|media:pull|db:import|db:export|db:push|db:pull|logs|config|info|ssh|host|exec)
+        media:push|media:pull|db:import|db:export|db:push|db:pull|db:info|logs|config|info|ssh|host|exec)
             command="$1"
             shift
             ;;
@@ -1164,7 +1197,7 @@ export DOCKER_HOST="ssh://${REMOTE_DOCKER_HOST}"
 if [[ -z "${target_env:-}" ]]; then
     target_env="$(select_env)"
 elif ! get_available_remote_envs | grep -qxF "${target_env}" \
-    && ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f $(printf '%q' "${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision")"; then
+    && ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f $(quote_for_remote_shell "${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision")" >&2; then
     target_env="$(select_env "${target_env}")"
 fi
 
@@ -1228,7 +1261,7 @@ elif [ "${command}" = "ssh" ]; then
 
 elif [ "${command}" = "host" ]; then
     environment_path="${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}"
-    ssh -t "${REMOTE_DOCKER_HOST}" "cd '${environment_path}' && exec \"\$SHELL\" -l"
+    ssh -t "${REMOTE_DOCKER_HOST}" "cd $(quote_for_remote_shell "${environment_path}") && exec \"\$SHELL\" -l"
 
 elif [ "${command}" = "exec" ]; then
     if ! get_container_id container_id; then
@@ -1255,6 +1288,27 @@ elif [ "${command}" = "info" ]; then
     info_hostname_primary="$(get_environment_hostname_primary)"
     jq -n --arg container_id "${container_id}" --arg hostname_primary "${info_hostname_primary}" \
         '{container_id: $container_id} + (if $hostname_primary != "" then {ENVIRONMENT_HOSTNAME_PRIMARY: $hostname_primary} else {} end)'
+
+elif [ "${command}" = "db:info" ]; then
+    get_mariadb_credentials db_host db_name db_user db_password db_port db_ssl
+    # Same MYSQL_PWD handling as db:export: neither traced nor in argv.
+    (
+        { set +x; } 2>/dev/null
+        missing=()
+        [[ -n "${db_host}" ]] || missing+=("MARIADB_HOST")
+        [[ -n "${db_name}" ]] || missing+=("MARIADB_DBNAME")
+        [[ -n "${db_user}" ]] || missing+=("MARIADB_USER")
+        [[ -n "${db_password}" ]] || missing+=("MARIADB_PASSWORD")
+        if [[ "${#missing[@]}" -gt 0 ]]; then
+            echo "${COLOR_RED}Error: missing or empty in the .app.env.provision of environment '${target_env}': ${missing[*]}${COLOR_RESET}" >&2
+            exit 1
+        fi
+
+        export MYSQL_PWD="${db_password}"
+        jq -n --arg ssh_host "${REMOTE_DOCKER_HOST}" --arg host "${db_host}" --arg port "${db_port}" \
+            --arg database "${db_name}" --arg user "${db_user}" --arg ssl "${db_ssl}" \
+            '{ssh_host: $ssh_host, host: $host, port: ($port | tonumber), database: $database, user: $user, password: env.MYSQL_PWD, ssl: ($ssl == "true")}'
+    )
 
 elif [ "${command}" = "db:import" ]; then
     if [ -t 0 ]; then
