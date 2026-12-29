@@ -580,6 +580,13 @@ get_environment_hostname_primary() {
     printf '%s' "${value}"
 }
 
+# Single quotes for a path in a remote command. printf %q would write $'...' for
+# some characters, which only bash and a few other shells understand.
+quote_for_remote_shell() {
+    local escaped_quote="'\\''"
+    printf '%s' "'${1//\'/"${escaped_quote}"}'"
+}
+
 get_mariadb_credentials() {
     local -n _mariadb_host=$1
     local -n _mariadb_name=$2
@@ -590,7 +597,7 @@ get_mariadb_credentials() {
 
     local environment_file_path="${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision"
     local quoted_file_path
-    quoted_file_path=$(printf '%q' "${environment_file_path}")
+    quoted_file_path=$(quote_for_remote_shell "${environment_file_path}")
 
     # -n on both ssh calls below: neither needs input, but without it they'd
     # inherit and read from this process's own stdin - harmless normally, but
@@ -611,8 +618,9 @@ get_mariadb_credentials() {
     # to this function so those secrets do not linger in a global afterwards.
     { set +x; } 2>/dev/null
 
+    # The line break ends a greeting of the remote shell that has none itself.
     local env_content
-    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "cat ${quoted_file_path}")
+    env_content=$(ssh -n "${REMOTE_DOCKER_HOST}" "echo; cat ${quoted_file_path}")
 
     _mariadb_host=$(get_env_value "MARIADB_HOST" <<< "${env_content}")
     _mariadb_name=$(get_env_value "MARIADB_DBNAME" <<< "${env_content}")
@@ -1172,7 +1180,7 @@ export DOCKER_HOST="ssh://${REMOTE_DOCKER_HOST}"
 if [[ -z "${target_env:-}" ]]; then
     target_env="$(select_env)"
 elif ! get_available_remote_envs | grep -qxF "${target_env}" \
-    && ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f $(printf '%q' "${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision")" >&2; then
+    && ! ssh -n "${REMOTE_DOCKER_HOST}" "test -f $(quote_for_remote_shell "${COMPOSE_PROJECTS_ROOT}/${git_project_name}_${target_env}/.app.env.provision")" >&2; then
     target_env="$(select_env "${target_env}")"
 fi
 

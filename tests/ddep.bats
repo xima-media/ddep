@@ -188,6 +188,7 @@ if [ "$SSH_FAIL" = "true" ]; then
 fi
 case "$2" in
     test\ -f*) exit 0 ;;
+    echo\;\ cat*) printf '\n%s' "$SSH_CAT_OUTPUT" ;;
     cat*) printf '%s' "$SSH_CAT_OUTPUT" ;;
 esac
 STUB
@@ -676,14 +677,20 @@ _run_db_info() {
     [[ "$stderr" == *"Welcome"* ]]
 }
 
-@test "get_mariadb_credentials quotes the path for the remote shell" {
-    local dir="${BATS_TEST_TMPDIR}/team's apps/proj_staging"
+@test "db:info finds every value although the greeting has no line break" {
+    SSH_GREETING='Welcome ' _run_db_info "$DB_INFO_ENV" db:info dev feature_xyz
+    [ "$status" -eq 0 ]
+    [ "$(jq -r .host <<< "$output")" = "10.0.0.8" ]
+}
+
+@test "get_mariadb_credentials quotes the path for any POSIX shell" {
+    local dir="${BATS_TEST_TMPDIR}/team's bücher/proj_staging"
     local stub="${BATS_TEST_TMPDIR}/bin"
     mkdir -p "$dir" "$stub"
     printf 'MARIADB_HOST=10.0.0.8\n' > "$dir/.app.env.provision"
-    printf '#!/bin/sh\nexec sh -c "$3"\n' > "$stub/ssh"
+    printf '#!/bin/sh\nexec dash -c "$3"\n' > "$stub/ssh"
     chmod +x "$stub/ssh"
-    PATH="$stub:$PATH" ROOT="${dir%/*}" run bash -c '
+    PATH="$stub:$PATH" LC_ALL=C ROOT="${dir%/*}" run bash -c '
         source "$DDEP"
         REMOTE_DOCKER_HOST=dummy; COMPOSE_PROJECTS_ROOT="$ROOT"; git_project_name=proj; target_env=staging
         get_mariadb_credentials h n u p port ssl
